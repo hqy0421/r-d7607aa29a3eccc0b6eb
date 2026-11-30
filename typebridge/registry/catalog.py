@@ -99,6 +99,54 @@ class EdgeDefinition:
             raise Invalid("conversion edge cost must be positive")
 
 
+def snapshot_to_mapping(
+    revision: int,
+    versions: Mapping[str, VersionDefinition],
+    edges: Sequence[EdgeDefinition],
+) -> dict[str, Any]:
+    """Return the canonical, representation-independent form of a snapshot.
+
+    Fingerprints and persisted ``content_json`` are both derived from this
+    mapping, so a registry that round-trips through ``parse_registry`` ->
+    ``as_mapping`` -> ``parse_registry`` keeps the same fingerprint. Without
+    this normalization a persisted row and a freshly parsed file could disagree
+    on cosmetic details (key order, shorthand vs object rules) and a restart
+    would fail on an immutability check over identical semantics.
+    """
+    return {
+        "revision": revision,
+        "versions": {
+            name: {
+                "served": item.served,
+                "storage": item.storage,
+                "deprecated": item.deprecated,
+                "unknownFieldPath": item.unknown_field_path,
+                "fields": {
+                    rule.canonical: {
+                        "path": rule.external,
+                        **({"required": True} if rule.required else {}),
+                        **({"default": deep_copy(rule.default)} if rule.has_default else {}),
+                    }
+                    for rule in item.fields
+                },
+            }
+            for name, item in versions.items()
+        },
+        "edges": sorted(
+            (
+                {
+                    "from": edge.source,
+                    "to": edge.target,
+                    "lossless": edge.lossless,
+                    "cost": edge.cost,
+                }
+                for edge in edges
+            ),
+            key=lambda item: (item["from"], item["to"], item["cost"], item["lossless"]),
+        ),
+    }
+
+
 @dataclass(slots=True, frozen=True)
 class RegistrySnapshot:
     revision: int
@@ -107,6 +155,9 @@ class RegistrySnapshot:
     fingerprint: str
     source: str = "memory"
     _paths: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
+
+    def as_mapping(self) -> dict[str, Any]:
+        return snapshot_to_mapping(self.revision, self.versions, self.edges)
 
     @property
     def storage_version(self) -> str:
@@ -242,11 +293,7 @@ def parse_registry(raw: Mapping[str, Any], *, source: str = "memory") -> Registr
         for target_version in versions:
             if source_version != target_version and (source_version, target_version) not in paths:
                 raise Invalid("conversion graph is not strongly connected", source=source_version, target=target_version)
-    stable = {
-        "revision": revision,
-        "versions": deep_copy(versions_raw),
-        "edges": deep_copy(edges_raw),
-    }
+    stable = snapshot_to_mapping(revision, versions, edges)
     return RegistrySnapshot(
         revision=revision,
         versions=versions,
@@ -302,6 +349,33 @@ class Registry:
             self._history[candidate.revision] = candidate
             self._current = candidate
             return candidate
+
+    def adopt(self, candidate: RegistrySnapshot) -> RegistrySnapshot:
+        """Load a persisted revision without demanding a monotonic increase.
+
+        Restart is not a publish.  A database may already hold revisions above
+        the one supplied on the command line, or the supplied revision may have
+        been persisted on an earlier boot.  ``adopt`` keeps the immutable
+        history consistent with what SQLite recorded:
+
+        * an identical revision (same fingerprint) is a no-op;
+        * a revision that is not yet loaded is inserted into history;
+        * the active revision only moves forward, so a stale file never hides
+          newer bytes that the database already activated.
+        """
+
+        with self._lock:
+            existing = self._history.get(candidate.revision)
+            if existing is not None and existing.fingerprint != candidate.fingerprint:
+                raise Conflict(
+                    "persisted registry revision has conflicting content",
+                    revision=candidate.revision,
+                )
+            if existing is None:
+                self._history[candidate.revision] = candidate
+            if candidate.revision >= self._current.revision:
+                self._current = self._history[candidate.revision]
+            return self._current
 
     def publish_mapping(self, raw: Mapping[str, Any], *, source: str = "memory") -> RegistrySnapshot:
         return self.publish(parse_registry(raw, source=source))

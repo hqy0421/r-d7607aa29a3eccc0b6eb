@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
 from ..conversion import ConversionEngine
-from ..errors import Gone
+from ..errors import Gone, NotFound, Unreachable
 from ..model import ResourceRecord, WatchEvent, resource_envelope
 from ..ownership import OwnershipManager
 from ..registry import Registry, RegistrySnapshot
@@ -68,9 +68,18 @@ class WatchProjector:
                 include_physical=include_physical,
             )
             current = tx.current_resource_version()
-        projected = tuple(self.project(event, api_version) for event in events)
+        projected: list[dict[str, Any]] = []
+        for event in events:
+            try:
+                projected.append(self.project(event, api_version))
+            except (Unreachable, NotFound):
+                # A single event whose registry revision was never persisted
+                # must not break the whole replay. It stays visible as an
+                # explicit tombstone-like marker; operators can run diagnose
+                # for the full explanation, but other events keep flowing.
+                projected.append(self._unreachable(event))
         cursor = events[-1].resource_version if events else max(after_resource_version, current)
-        return WatchPage(projected, cursor, compacted)
+        return WatchPage(tuple(projected), cursor, compacted)
 
     def project(self, event: WatchEvent, api_version: str) -> dict[str, Any]:
         snapshot = self._snapshot(event.registry_revision)
@@ -129,8 +138,32 @@ class WatchProjector:
             compacted = tx.compacted_through()
         return {"deleted": deleted, "compactedThrough": str(compacted)}
 
+    def _unreachable(self, event: WatchEvent) -> dict[str, Any]:
+        return {
+            "type": event.event_type,
+            "object": {
+                "apiVersion": "typebridge.io/v1",
+                "kind": "Widget",
+                "metadata": {
+                    "namespace": event.key.namespace,
+                    "name": event.key.name,
+                    "uid": event.uid,
+                    "resourceVersion": str(event.resource_version),
+                },
+            },
+            "source": event.source,
+            "semanticChange": event.semantic_change,
+            "eventTime": event.created_at,
+            "unreachable": True,
+            "registryRevision": event.registry_revision,
+        }
+
     def _snapshot(self, revision: int) -> RegistrySnapshot:
         try:
             return self.registry.at(revision)
-        except Exception:
-            return self.registry.current()
+        except NotFound as exc:
+            raise Unreachable(
+                "watch event was recorded by a registry revision that is not loaded",
+                registryRevision=revision,
+                loadedRevisions=list(self.registry.loaded_revisions()),
+            ) from exc

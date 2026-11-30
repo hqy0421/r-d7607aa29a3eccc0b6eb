@@ -221,18 +221,19 @@ class MigrationRunner:
                 if fault.get("name") in {None, current.key.name}:
                     raise RuntimeError(str(fault.get("message", "injected migration conversion failure")))
                 tx.set_fault("migration_convert_object", 1, fault)
-            projected = self.service.converter.convert(
-                current.object,
-                current.storage_version,
-                target,
-                snapshot,
+            # Decode with the revision that actually recorded these bytes, then
+            # encode into the run's pinned target. Using the run snapshot to
+            # decode would let a newer schema reinterpret an older storage
+            # format -- exactly the "current version label hides the real
+            # format" failure this migration must avoid.
+            try:
+                stored = self.service.registry.at(current.registry_revision)
+            except NotFound:
+                stored = snapshot
+            hub, _ = self.service.converter.canonicalize(
+                current.object, current.storage_version, stored
             )
-            canonical_before, _ = self.service.converter.canonicalize(
-                current.object, current.storage_version, snapshot
-            )
-            canonical_after, _ = self.service.converter.canonicalize(
-                projected.object, target, snapshot
-            )
+            new_object, _ = self.service.converter.project_canonical(hub, target, snapshot)
             # A storage migration changes representation, not the logical
             # resource.  Conversion failures abort or quarantine the object;
             # a successful rewrite therefore emits a physical MIGRATED event.
@@ -248,7 +249,7 @@ class MigrationRunner:
                 expected_resource_version=current.resource_version,
                 storage_version=target,
                 registry_revision=snapshot.revision,
-                object=projected.object,
+                object=new_object,
                 generation=current.generation,
             )
             tx.replace_owners(current.key, migrated_owners)

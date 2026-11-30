@@ -42,6 +42,8 @@ Resource routes use `/apis/typebridge.io/{version}/namespaces/{namespace}/widget
 - `GET /admin/registry` describes the active immutable snapshot; `PUT` publishes a higher revision.
 - `POST /admin/migrations`, then `POST /admin/migrations/{run}/run`, drives a restartable batch.
 - `POST /admin/watch/compact?throughResourceVersion=10` advances the watch compaction boundary.
+- `GET /admin/diagnostics` lists stored objects that cannot be served today, with a cause; `POST /admin/repairs` (dry run by default) recodes or isolates them.
+- `GET /admin/quarantine` shows isolated objects and repair receipts.
 - `POST /admin/faults` enables a deterministic fault; this endpoint is intended for local verification.
 
 Example create body:
@@ -66,6 +68,40 @@ The sample loader creates real v1 stock with unknown fields and ownership:
 ```bash
 python -m typebridge seed --database ./var/typebridge.db --sample ./samples/legacy-v1.json
 ```
+
+## Restart, reachability, and unreachable stock
+
+A restart is not a publish. On startup the service reconstructs the immutable
+registry history it finds in SQLite and adopts it, so reopening with a later
+registry file (or one already persisted on a previous boot) never fails with
+"registry revision must increase" and a stale file never rolls the active
+revision back. Fingerprints and persisted snapshots use one canonical form, so
+a database written by an older build is reconciled by semantics rather than
+rejected on serialization differences.
+
+`/healthz` reports the *current* registry plus an object scan: `status` is
+`degraded`, with an `objects.unreachable` count, whenever a stored object cannot
+be served, even though the active graph still validates. Stored bytes are
+always decoded with the revision that **recorded** them, never with the current
+version label, so a newer schema cannot silently reinterpret an older storage
+format.
+
+`GET /admin/diagnostics` (or `python -m typebridge diagnose`) classifies each
+unreachable UID by cause and never writes:
+
+| Cause | Meaning |
+| --- | --- |
+| `lost_revision` | the revision that recorded the bytes is not loaded |
+| `stale_storage_version` | the recorded `storageVersion` disagrees with its revision or its bytes |
+| `missing_edge` | the current graph has no path from the stored version to a served version |
+
+`POST /admin/repairs` (or `python -m typebridge repair`, dry run unless `--apply`)
+re-encodes objects whose bytes decode under the recorded revision into the active
+storage version, restoring reads; objects whose real format cannot be proven
+(lost revision, severed graph) are moved into explicit quarantine, where they
+leave ordinary listing but remain visible through diagnostics and quarantine
+routes. Each action records a repair receipt. Diagnosis output is deterministic
+and identical across restarts.
 
 ## Deterministic fault entry points
 

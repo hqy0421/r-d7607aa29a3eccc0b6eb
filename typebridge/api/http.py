@@ -65,6 +65,17 @@ class Router:
     def dispatch(self, request: Request) -> tuple[int, Any, Mapping[str, str]]:
         if request.path == "/healthz" and request.method == "GET":
             return 200, self.service.health(), {}
+        if request.path == "/admin/diagnostics" and request.method == "GET":
+            return 200, self.service.diagnose().as_dict(), {}
+        if request.path == "/admin/repairs":
+            if request.method == "GET":
+                return 200, self.service.quarantine_list(), {}
+            if request.method == "POST":
+                body = self._object_body(request, allow_empty=True)
+                dry_run = bool(body.get("dryRun", True))
+                return 200, self.service.repair(dry_run=dry_run), {}
+        if request.path == "/admin/quarantine" and request.method == "GET":
+            return 200, self.service.quarantine_list(), {}
         if request.path == "/admin/registry":
             if request.method == "GET":
                 return 200, self.service.registry.current().describe(), {}

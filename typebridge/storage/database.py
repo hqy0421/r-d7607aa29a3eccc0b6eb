@@ -128,6 +128,30 @@ CREATE TABLE IF NOT EXISTS fault_controls (
     payload_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS resource_quarantine (
+    uid TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    registry_revision INTEGER NOT NULL,
+    storage_version TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS repair_receipts (
+    receipt_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    before_storage_version TEXT NOT NULL,
+    after_storage_version TEXT,
+    before_registry_revision INTEGER NOT NULL,
+    after_registry_revision INTEGER,
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -487,6 +511,36 @@ class Transaction:
             (revision, fingerprint, canonical_json(content), 1 if active else 0, utcnow()),
         )
 
+    def get_registry_snapshot(self, revision: int) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            "SELECT * FROM registry_snapshots WHERE revision=?", (revision,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "revision": int(row["revision"]),
+            "fingerprint": str(row["fingerprint"]),
+            "content": json.loads(row["content_json"]),
+            "active": bool(row["active"]),
+        }
+
+    def reconcile_registry_snapshot(
+        self, *, revision: int, fingerprint: str, content: Mapping[str, Any]
+    ) -> None:
+        """Rewrite a persisted row's fingerprint/serialization in place.
+
+        Used only after the caller has re-parsed the stored content and proven
+        it is semantically identical to ``fingerprint``. This migrates rows that
+        stored a legacy fingerprint (computed from raw JSON) to the canonical
+        form without changing the revision's immutable meaning or the active
+        flag.
+        """
+
+        self.connection.execute(
+            "UPDATE registry_snapshots SET fingerprint=?, content_json=? WHERE revision=?",
+            (fingerprint, canonical_json(content), revision),
+        )
+
     def load_registry_snapshots(self) -> list[dict[str, Any]]:
         rows = self.connection.execute(
             "SELECT * FROM registry_snapshots ORDER BY revision"
@@ -588,6 +642,91 @@ class Transaction:
                ON CONFLICT(name) DO UPDATE SET remaining=excluded.remaining,payload_json=excluded.payload_json,updated_at=excluded.updated_at""",
             (name, remaining, canonical_json(payload or {}), utcnow()),
         )
+
+    def add_quarantine(
+        self,
+        *,
+        uid: str,
+        key: ResourceKey,
+        reason: str,
+        detail: str,
+        registry_revision: int,
+        storage_version: str,
+    ) -> None:
+        self.connection.execute(
+            """INSERT INTO resource_quarantine(
+                uid,namespace,name,reason,detail,registry_revision,storage_version,created_at
+            ) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(uid) DO UPDATE SET
+                reason=excluded.reason,detail=excluded.detail,
+                registry_revision=excluded.registry_revision,
+                storage_version=excluded.storage_version,created_at=excluded.created_at""",
+            (uid, key.namespace, key.name, reason, detail, registry_revision, storage_version, utcnow()),
+        )
+
+    def remove_quarantine(self, uid: str) -> bool:
+        cursor = self.connection.execute("DELETE FROM resource_quarantine WHERE uid=?", (uid,))
+        return cursor.rowcount > 0
+
+    def list_quarantine(self) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT * FROM resource_quarantine ORDER BY namespace,name"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def quarantine_for(self, uid: str) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            "SELECT * FROM resource_quarantine WHERE uid=?", (uid,)
+        ).fetchone()
+        return None if row is None else dict(row)
+
+    def add_repair_receipt(
+        self,
+        *,
+        uid: str,
+        key: ResourceKey,
+        action: str,
+        cause: str,
+        before_storage_version: str,
+        after_storage_version: str | None,
+        before_registry_revision: int,
+        after_registry_revision: int | None,
+        detail: str,
+    ) -> None:
+        self.connection.execute(
+            """INSERT INTO repair_receipts(
+                uid,namespace,name,action,cause,before_storage_version,after_storage_version,
+                before_registry_revision,after_registry_revision,detail,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                uid,
+                key.namespace,
+                key.name,
+                action,
+                cause,
+                before_storage_version,
+                after_storage_version,
+                before_registry_revision,
+                after_registry_revision,
+                detail,
+                utcnow(),
+            ),
+        )
+
+    def list_repair_receipts(self, *, uid: str | None = None) -> list[dict[str, Any]]:
+        if uid is None:
+            rows = self.connection.execute(
+                "SELECT * FROM repair_receipts ORDER BY receipt_id"
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                "SELECT * FROM repair_receipts WHERE uid=? ORDER BY receipt_id", (uid,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def all_resources(self) -> list[ResourceRecord]:
+        rows = self.connection.execute("SELECT * FROM resources ORDER BY resource_version").fetchall()
+        return [self._resource(row) for row in rows]
 
     def consume_fault(self, name: str) -> dict[str, Any] | None:
         row = self.connection.execute(

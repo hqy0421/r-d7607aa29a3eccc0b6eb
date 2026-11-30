@@ -55,6 +55,25 @@ class Unavailable(TypeBridgeError):
         super().__init__("Unavailable", message, 503, details)
 
 
+class Unreachable(TypeBridgeError):
+    """Stored bytes cannot be served through the active registry yet.
+
+    This is deliberately distinct from ``NotFound``: the object exists, but its
+    recorded storage format cannot be resolved without repair or the lost
+    registry revision.  Operators should run diagnostics and repair.
+    """
+
+    def __init__(self, message: str, **details: Any) -> None:
+        super().__init__("Unreachable", message, 409, details)
+
+
+class Quarantined(TypeBridgeError):
+    """An object was explicitly isolated because conversion is not safe."""
+
+    def __init__(self, message: str, **details: Any) -> None:
+        super().__init__("Quarantined", message, 409, details)
+
+
 class Internal(TypeBridgeError):
     def __init__(self, message: str, **details: Any) -> None:
         super().__init__("Internal", message, 500, details)

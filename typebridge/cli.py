@@ -46,6 +46,13 @@ def parser() -> argparse.ArgumentParser:
     seed = commands.add_parser("seed", help="load the deterministic legacy sample")
     _database_options(seed)
     seed.add_argument("--sample", default=str(Path(__file__).resolve().parents[1] / "samples" / "legacy-v1.json"))
+
+    diagnose = commands.add_parser("diagnose", help="classify stored objects unreachable today")
+    _database_options(diagnose)
+
+    repair = commands.add_parser("repair", help="recode or quarantine unreachable objects")
+    _database_options(repair)
+    repair.add_argument("--apply", action="store_true", help="write repairs; default is a dry run")
     return root
 
 
@@ -103,6 +110,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "seed":
             output = seed(_service(args), Path(args.sample))
+            _print(output)
+            return 0
+        if args.command == "diagnose":
+            output = _service(args).diagnose().as_dict()
+            _print(output)
+            return 0
+        if args.command == "repair":
+            output = _service(args).repair(dry_run=not args.apply)
             _print(output)
             return 0
     except TypeBridgeError as exc:
