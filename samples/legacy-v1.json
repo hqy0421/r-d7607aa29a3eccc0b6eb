@@ -1,0 +1,16 @@
+[
+  {
+    "apiVersion": "typebridge.io/v1",
+    "kind": "Widget",
+    "metadata": {"namespace": "default", "name": "legacy-web", "labels": {"tier": "frontend"}},
+    "spec": {"size": 3, "image": "example/web:1.0", "public": true, "legacyNote": "preserve-me"},
+    "status": {"ready": 2}
+  },
+  {
+    "apiVersion": "typebridge.io/v1",
+    "kind": "Widget",
+    "metadata": {"namespace": "default", "name": "legacy-worker", "labels": {"tier": "worker"}},
+    "spec": {"size": 2, "image": "example/worker:1.0", "public": false, "legacyLimit": 7},
+    "status": {"ready": 2}
+  }
+]

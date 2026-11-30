@@ -1,0 +1,34 @@
+{
+  "revision": 2,
+  "versions": {
+    "v1": {
+      "served": true,
+      "storage": false,
+      "fields": {
+        "/metadata/labels": "/metadata/labels",
+        "/spec/replicas": {"path": "/spec/size", "default": 1},
+        "/spec/image": {"path": "/spec/image", "required": true},
+        "/spec/exposure": {"path": "/spec/public", "default": false},
+        "/status/readyReplicas": {"path": "/status/ready", "default": 0}
+      },
+      "unknownFieldPath": "/x-typebridge-unknown"
+    },
+    "v2": {
+      "served": true,
+      "storage": true,
+      "fields": {
+        "/metadata/labels": "/metadata/labels",
+        "/spec/replicas": {"path": "/spec/replicas", "default": 1},
+        "/spec/image": {"path": "/spec/container/image", "required": true},
+        "/spec/exposure": {"path": "/spec/network/exposure", "default": "Private"},
+        "/spec/strategy": {"path": "/spec/strategy/type", "default": "Rolling"},
+        "/status/readyReplicas": {"path": "/status/availableReplicas", "default": 0}
+      },
+      "unknownFieldPath": "/x-typebridge-unknown"
+    }
+  },
+  "edges": [
+    {"from": "v1", "to": "v2", "lossless": true, "cost": 1},
+    {"from": "v2", "to": "v1", "lossless": true, "cost": 1}
+  ]
+}
